@@ -1395,23 +1395,68 @@
 
   function renderMap(payload, params) {
     const data = payload.data[0].data;
+    const placesById = new Map(data.places.map((place) => [place.id, place]));
     const selectedCategories = new Set(data.categories.map((category) => category.id));
     const selectedZones = new Set();
-    const initialPlace = data.places.find((place) => place.id === params.get("p"));
-    let zoom = initialPlace ? 5 : 3;
-    let center = initialPlace ? { x: initialPlace.x, y: initialPlace.y } : { x: params.has("x") ? Number(params.get("x")) : -600, y: params.has("y") ? Number(params.get("y")) : 6000 };
-    let query = "";
-    main.innerHTML = pageHeading("Карта региона", "Работы, магазины, недвижимость, прокат и игровые зоны. Перетаскивайте карту и меняйте масштаб.") + `<div class="map-layout"><div class="map-filters"><input type="search" id="mapQuery" aria-label="Найти место на карте" placeholder="Найти место"><button class="quiet-button" id="mapAll" type="button">Снять все</button><h3>Места</h3>${data.categories.map((category) => `<label><input type="checkbox" data-category="${escapeHtml(category.id)}" checked>${escapeHtml(category.label)}</label>`).join("")}<h3>Зоны</h3>${data.zoneKinds.map((kind) => `<label><input type="checkbox" data-zone="${escapeHtml(kind.id)}">${escapeHtml(kind.label)}</label>`).join("")}</div><div class="map-surface" id="mapSurface" tabindex="0" aria-label="Карта. Стрелки перемещают карту, плюс и минус меняют масштаб."><div class="map-plane" id="mapPlane"></div><div class="map-controls"><button class="icon-button" id="zoomIn" aria-label="Приблизить">${icon("plus")}</button><button class="icon-button" id="zoomOut" aria-label="Отдалить">${icon("minus")}</button><button class="icon-button" id="mapCity" aria-label="К Петербургу">${icon("house")}</button></div><div class="map-popup" id="mapPopup" hidden></div></div></div><div id="mapLocations" class="map-location-list"></div>${sourceNote("/map/")}`;
+    const initialPlace = placesById.get(params.get("p"));
+    const popupInset = 10;
+    const popupGap = 22;
+    const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+    const readNumber = (key, fallback, min, max) => {
+      const value = Number(params.get(key) ?? fallback);
+      return Number.isFinite(value) ? clamp(value, min, max) : fallback;
+    };
+    let zoom = readNumber("z", 3, 1, 8);
+    let center = { x: readNumber("x", -600, -8192, 8192), y: readNumber("y", 6000, -8192, 8192) };
+    let visiblePlaces = data.places;
+    let selectedPlace = null;
+    let flight = 0;
+    let tileKey = "";
+    main.innerHTML = pageHeading("Карта региона", "Работы, магазины, недвижимость, прокат и игровые зоны. Перетаскивайте карту и меняйте масштаб.") + `<div class="map-layout"><div class="map-filters"><input type="search" id="mapQuery" aria-label="Найти место на карте" placeholder="Найти место"><button class="quiet-button" id="mapAll" type="button">Снять все</button><h3>Места</h3>${data.categories.map((category) => `<label><input type="checkbox" data-category="${escapeHtml(category.id)}" checked>${escapeHtml(category.label)}</label>`).join("")}<h3>Зоны</h3>${data.zoneKinds.map((kind) => `<label><input type="checkbox" data-zone="${escapeHtml(kind.id)}">${escapeHtml(kind.label)}</label>`).join("")}</div><div class="map-surface" id="mapSurface" tabindex="0" aria-label="Карта. Стрелки перемещают карту, плюс и минус меняют масштаб."><div class="map-plane" id="mapPlane"><div class="map-tiles"></div><div class="map-features"></div></div><div class="map-controls"><button class="icon-button" id="zoomIn" aria-label="Приблизить">${icon("plus")}</button><button class="icon-button" id="zoomOut" aria-label="Отдалить">${icon("minus")}</button><button class="icon-button" id="mapCity" aria-label="К Петербургу">${icon("house")}</button></div><div class="map-popup-anchor" hidden><div class="map-popup" id="mapPopup" role="region" aria-labelledby="mapPopupTitle"></div></div></div></div><div id="mapLocations" class="map-location-list"></div>${sourceNote("/map/")}`;
     const surface = main.querySelector("#mapSurface");
     const plane = main.querySelector("#mapPlane");
+    const tiles = plane.querySelector(".map-tiles");
+    const features = plane.querySelector(".map-features");
     const popup = main.querySelector("#mapPopup");
+    const anchor = popup.parentElement;
+    const locations = main.querySelector("#mapLocations");
+    const mapQuery = main.querySelector("#mapQuery");
 
     function project(x, y) {
       const size = 256 * 2 ** zoom;
       return { x: (x + 8192) / 16384 * size, y: (8192 - y) / 16384 * size };
     }
 
-    function showPlace(place) {
+    function saveView() {
+      if (selectedPlace) params.set("p", selectedPlace.id);
+      else params.delete("p");
+      params.set("x", Math.round(center.x));
+      params.set("y", Math.round(center.y));
+      params.set("z", Number(zoom.toFixed(2)));
+      history.replaceState(history.state, "", `#/map/?${params}`);
+    }
+
+    function stopFlight() {
+      cancelAnimationFrame(flight);
+      flight = 0;
+    }
+
+    function closePlace(restoreFocus = false) {
+      if (!selectedPlace) return;
+      const id = selectedPlace.id;
+      stopFlight();
+      selectedPlace = null;
+      anchor.hidden = true;
+      features.querySelector(".map-marker.is-selected")?.classList.remove("is-selected");
+      const marker = features.querySelector(`[data-place="${CSS.escape(id)}"]`);
+      marker?.setAttribute("aria-expanded", "false");
+      if (restoreFocus) (marker || surface).focus({ preventScroll: true });
+      saveView();
+    }
+
+    function selectPlace(place, animate = true) {
+      stopFlight();
+      selectedPlace = place;
       const actions = [...(place.actions || []), ...(place.articles || [])];
       const placeLocation = [place.address, place.note].filter(Boolean).join(" · ");
       const placeType = place.kindLabel && place.kindLabel !== place.name ? place.kindLabel : "";
@@ -1426,7 +1471,7 @@
           ${place.icon ? `<span class="map-popup-symbol"><img src="${sourceOrigin}${escapeHtml(place.icon)}" alt=""></span>` : ""}
           <div class="map-popup-heading">
             ${placeType ? `<p class="map-popup-type">${escapeHtml(placeType)}</p>` : ""}
-            <h3>${escapeHtml(place.name)}</h3>
+            <h3 id="mapPopupTitle">${escapeHtml(place.name)}</h3>
           </div>
           <button class="icon-button" aria-label="Закрыть место">${icon("x")}</button>
         </div>
@@ -1435,8 +1480,60 @@
         ${facts ? `<dl class="map-popup-facts">${facts}</dl>` : ""}
         ${links ? `<div class="map-popup-links">${links}</div>` : ""}
         <p class="map-popup-coordinates">Координаты ${numbers.format(place.x)}, ${numbers.format(place.y)}</p>`;
-      popup.hidden = false;
-      popup.querySelector("button").addEventListener("click", () => { popup.hidden = true; });
+      anchor.hidden = false;
+      anchor.style.removeProperty("--map-popup-max-height");
+      popup.scrollTop = 0;
+      popup.querySelector("button").addEventListener("click", () => closePlace(true));
+      const height = surface.clientHeight;
+      const targetZoom = Math.max(zoom, 5);
+      const offset = surface.clientWidth <= 640 ? height * .32 : Math.min(190, height / 3.2);
+      const markerY = Math.min(height - 30, Math.max(height / 2 + offset, popup.offsetHeight + popupGap + popupInset));
+      const targetCenter = { x: place.x, y: place.y + (markerY - height / 2) * 64 / 2 ** targetZoom };
+      if (!animate || matchMedia("(prefers-reduced-motion: reduce)").matches) {
+        zoom = targetZoom;
+        center = targetCenter;
+        draw();
+        saveView();
+        return;
+      }
+      const start = performance.now();
+      const from = center;
+      const startZoom = zoom;
+      function frame(now) {
+        const progress = clamp((now - start) / 600, 0, 1);
+        const eased = 1 - (1 - progress) ** 3;
+        center = { x: from.x + (targetCenter.x - from.x) * eased, y: from.y + (targetCenter.y - from.y) * eased };
+        zoom = startZoom + (targetZoom - startZoom) * eased;
+        draw();
+        if (progress < 1) flight = requestAnimationFrame(frame);
+        else {
+          flight = 0;
+          saveView();
+        }
+      }
+      saveView();
+      draw();
+      flight = requestAnimationFrame(frame);
+    }
+
+    function positionPopup(offsetX, offsetY) {
+      if (!selectedPlace) return;
+      const point = project(selectedPlace.x, selectedPlace.y);
+      const x = point.x + offsetX;
+      const y = point.y + offsetY;
+      const width = surface.clientWidth;
+      const height = surface.clientHeight;
+      anchor.style.visibility = x < 0 || x > width || y < 0 || y > height ? "hidden" : "";
+      const above = y - popupGap - popupInset;
+      const below = height - y - popupGap - popupInset;
+      const showBelow = popup.scrollHeight + 2 > above && below > above;
+      const cardWidth = anchor.offsetWidth;
+      const left = clamp(x - cardWidth / 2, popupInset, width - cardWidth - popupInset);
+      anchor.classList.toggle("is-below", showBelow);
+      anchor.style.left = `${left}px`;
+      anchor.style.top = `${y + (showBelow ? popupGap : -popupGap)}px`;
+      anchor.style.setProperty("--map-popup-arrow", `${clamp(x - left, 12, cardWidth - 12)}px`);
+      anchor.style.setProperty("--map-popup-max-height", `${Math.max(0, showBelow ? below : above)}px`);
     }
 
     function draw() {
@@ -1447,21 +1544,29 @@
       plane.style.width = `${size}px`;
       plane.style.height = `${size}px`;
       plane.style.transform = `translate(${offsetX}px,${offsetY}px)`;
-      const minX = Math.max(0, Math.floor(-offsetX / 256));
-      const maxX = Math.min(2 ** zoom - 1, Math.floor((surface.clientWidth - offsetX) / 256));
-      const minY = Math.max(0, Math.floor(-offsetY / 256));
-      const maxY = Math.min(2 ** zoom - 1, Math.floor((surface.clientHeight - offsetY) / 256));
-      const tiles = [];
-      for (let x = minX; x <= maxX; x += 1) {
-        for (let y = minY; y <= maxY; y += 1) tiles.push(`<img class="map-tile" src="https://cdn.region.game/map/dark/${zoom}/${x}/${y}.png" alt="" draggable="false" style="left:${x * 256}px;top:${y * 256}px">`);
+      const tileZoom = Math.min(6, Math.floor(zoom));
+      const tileScale = 2 ** (zoom - tileZoom);
+      const tileSize = 256 * tileScale;
+      const minX = Math.max(0, Math.floor(-offsetX / tileSize));
+      const maxX = Math.min(2 ** tileZoom - 1, Math.floor((surface.clientWidth - offsetX) / tileSize));
+      const minY = Math.max(0, Math.floor(-offsetY / tileSize));
+      const maxY = Math.min(2 ** tileZoom - 1, Math.floor((surface.clientHeight - offsetY) / tileSize));
+      tiles.style.transform = `scale(${tileScale})`;
+      const key = `${tileZoom}/${minX}/${maxX}/${minY}/${maxY}`;
+      if (key !== tileKey) {
+        const images = [];
+        for (let x = minX; x <= maxX; x += 1) {
+          for (let y = minY; y <= maxY; y += 1) images.push(`<img class="map-tile" src="https://cdn.region.game/map/dark/${tileZoom}/${x}/${y}.png" alt="" draggable="false" style="left:${x * 256}px;top:${y * 256}px">`);
+        }
+        tiles.innerHTML = images.join("");
+        tileKey = key;
       }
-      const terms = query.split(/\s+/).filter(Boolean);
-      const visible = data.places.filter((place) => selectedCategories.has(place.cat) && terms.every((term) => searchText(`${place.name} ${place.kindLabel} ${place.note} ${place.address || ""} ${place.description || ""}`).includes(term)));
-      const markers = visible.map((place) => {
+      const markers = visiblePlaces.map((place) => {
         const point = project(place.x, place.y);
         if (point.x + offsetX < -30 || point.x + offsetX > surface.clientWidth + 30 || point.y + offsetY < -30 || point.y + offsetY > surface.clientHeight + 30) return "";
         const label = escapeHtml([place.name, place.address || place.note].filter(Boolean).join(" · "));
-        return `<button class="map-marker" data-place="${escapeHtml(place.id)}" aria-label="${label}" title="${label}" style="left:${point.x}px;top:${point.y}px"><img src="${sourceOrigin}${escapeHtml(place.icon)}" alt=""></button>`;
+        const selected = selectedPlace === place;
+        return `<button class="map-marker${selected ? " is-selected" : ""}" data-place="${escapeHtml(place.id)}" aria-label="${label}" aria-controls="mapPopup" aria-expanded="${selected}" title="${label}" style="left:${point.x}px;top:${point.y}px"><img src="${sourceOrigin}${escapeHtml(place.icon)}" alt=""></button>`;
       }).join("");
       const zones = data.zones.filter((zone) => selectedZones.has(zone.kind)).map((zone) => {
         const color = data.zoneKinds.find((kind) => kind.id === zone.kind)?.color || "#4f9f79";
@@ -1475,63 +1580,126 @@
         }).join(" ");
         return `<polygon points="${points}" fill="${escapeHtml(color)}22" stroke="${escapeHtml(color)}" stroke-width="1"/>`;
       }).join("");
-      plane.innerHTML = tiles.join("") + `<svg class="map-zones" width="${size}" height="${size}" aria-hidden="true">${zones}</svg>` + markers;
-      plane.querySelectorAll("[data-place]").forEach((button) => button.addEventListener("click", () => showPlace(data.places.find((place) => place.id === button.dataset.place))));
-      main.querySelector("#mapLocations").innerHTML = `<span class="muted">Найдено ${visible.length} мест</span>` + (query ? visible.slice(0, 30).map((place) => `<button data-location="${escapeHtml(place.id)}">${escapeHtml(place.name)} · ${escapeHtml(place.address || place.note || place.kindLabel)}</button>`).join("") : "");
-      main.querySelectorAll("[data-location]").forEach((button) => button.addEventListener("click", () => {
-        const place = data.places.find((item) => item.id === button.dataset.location);
-        center = { x: place.x, y: place.y };
-        zoom = 5;
-        draw();
-        showPlace(place);
-      }));
+      features.innerHTML = `<svg class="map-zones" width="${size}" height="${size}" aria-hidden="true">${zones}</svg>` + markers;
+      positionPopup(offsetX, offsetY);
     }
 
-    function changeZoom(delta) { zoom = Math.max(1, Math.min(6, zoom + delta)); draw(); }
+    function drawLocations() {
+      const terms = searchText(mapQuery.value).split(/\s+/).filter(Boolean);
+      visiblePlaces = data.places.filter((place) => selectedCategories.has(place.cat) && terms.every((term) => searchText(`${place.name} ${place.kindLabel} ${place.note} ${place.address || ""} ${place.description || ""}`).includes(term)));
+      if (selectedPlace && !visiblePlaces.includes(selectedPlace)) closePlace();
+      locations.innerHTML = `<span class="muted">Найдено ${visiblePlaces.length} мест</span>` + (terms.length ? visiblePlaces.slice(0, 30).map((place) => `<button data-location="${escapeHtml(place.id)}">${escapeHtml(place.name)} · ${escapeHtml(place.address || place.note || place.kindLabel)}</button>`).join("") : "");
+      draw();
+    }
+
+    features.addEventListener("click", (event) => {
+      const marker = event.target.closest("[data-place]");
+      if (marker) selectPlace(placesById.get(marker.dataset.place));
+    });
+    locations.addEventListener("click", (event) => {
+      const result = event.target.closest("[data-location]");
+      if (result) selectPlace(placesById.get(result.dataset.location));
+    });
+
+    function changeZoom(delta, pointer) {
+      stopFlight();
+      const previousScale = 64 / 2 ** zoom;
+      zoom = clamp((Math.round(zoom * 2) + delta) / 2, 1, 8);
+      const scaleChange = previousScale - 64 / 2 ** zoom;
+      if (pointer) {
+        const bounds = surface.getBoundingClientRect();
+        const x = pointer.clientX - bounds.left - bounds.width / 2;
+        const y = pointer.clientY - bounds.top - bounds.height / 2;
+        center = { x: clamp(center.x + x * scaleChange, -8192, 8192), y: clamp(center.y - y * scaleChange, -8192, 8192) };
+      }
+      draw();
+      saveView();
+    }
     main.querySelector("#zoomIn").addEventListener("click", () => changeZoom(1));
     main.querySelector("#zoomOut").addEventListener("click", () => changeZoom(-1));
-    main.querySelector("#mapCity").addEventListener("click", () => { center = { x: -600, y: 6000 }; zoom = 3; draw(); });
-    main.querySelector("#mapQuery").addEventListener("input", (event) => { query = searchText(event.target.value); draw(); });
-    main.querySelectorAll("[data-category]").forEach((input) => input.addEventListener("change", () => { if (input.checked) selectedCategories.add(input.dataset.category); else selectedCategories.delete(input.dataset.category); draw(); }));
+    main.querySelector("#mapCity").addEventListener("click", () => {
+      stopFlight();
+      closePlace();
+      center = { x: -600, y: 6000 };
+      zoom = 3;
+      draw();
+      saveView();
+    });
+    mapQuery.addEventListener("input", drawLocations);
+    main.querySelectorAll("[data-category]").forEach((input) => input.addEventListener("change", () => { if (input.checked) selectedCategories.add(input.dataset.category); else selectedCategories.delete(input.dataset.category); drawLocations(); }));
     main.querySelectorAll("[data-zone]").forEach((input) => input.addEventListener("change", () => { if (input.checked) selectedZones.add(input.dataset.zone); else selectedZones.delete(input.dataset.zone); draw(); }));
     main.querySelector("#mapAll").addEventListener("click", (event) => {
       const select = selectedCategories.size === 0;
       selectedCategories.clear();
       main.querySelectorAll("[data-category]").forEach((input) => { input.checked = select; if (select) selectedCategories.add(input.dataset.category); });
       event.target.textContent = select ? "Снять все" : "Выбрать все";
-      draw();
+      drawLocations();
     });
     let drag;
     surface.addEventListener("pointerdown", (event) => {
-      if (event.target.closest("button, a, input, .map-popup")) return;
-      drag = { x: event.clientX, y: event.clientY, center: { ...center } };
+      if (event.button !== 0 || !event.isPrimary || event.target.closest("button, a, input, .map-popup")) return;
+      stopFlight();
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY, center, moved: false };
       surface.setPointerCapture(event.pointerId);
     });
     surface.addEventListener("pointermove", (event) => {
-      if (!drag) return;
+      if (drag?.id !== event.pointerId) return;
+      const dx = event.clientX - drag.x;
+      const dy = event.clientY - drag.y;
+      if (!drag.moved && Math.hypot(dx, dy) < 4) return;
+      drag.moved = true;
       const scale = 16384 / (256 * 2 ** zoom);
-      center = { x: Math.max(-8192, Math.min(8192, drag.center.x - (event.clientX - drag.x) * scale)), y: Math.max(-8192, Math.min(8192, drag.center.y + (event.clientY - drag.y) * scale)) };
+      center = { x: clamp(drag.center.x - dx * scale, -8192, 8192), y: clamp(drag.center.y + dy * scale, -8192, 8192) };
       draw();
     });
-    surface.addEventListener("pointerup", () => { drag = null; });
-    surface.addEventListener("pointercancel", () => { drag = null; });
+    surface.addEventListener("pointerup", (event) => {
+      if (drag?.id !== event.pointerId) return;
+      if (drag.moved) saveView();
+      else closePlace();
+      drag = null;
+    });
+    surface.addEventListener("lostpointercapture", () => { drag = null; });
     surface.addEventListener("wheel", (event) => {
       if (event.target.closest(".map-popup")) return;
       event.preventDefault();
-      changeZoom(event.deltaY < 0 ? 1 : -1);
+      changeZoom(event.deltaY < 0 ? 1 : -1, event);
     }, { passive: false });
     surface.addEventListener("keydown", (event) => {
+      if (event.target.closest(".map-popup")) return;
       const step = 16384 / (256 * 2 ** zoom) * 80;
       const shifts = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
-      if (shifts[event.key]) { event.preventDefault(); center.x += shifts[event.key][0]; center.y += shifts[event.key][1]; draw(); }
-      if (["+", "="].includes(event.key)) changeZoom(1);
-      if (event.key === "-") changeZoom(-1);
+      if (shifts[event.key]) {
+        event.preventDefault();
+        stopFlight();
+        const [x, y] = shifts[event.key];
+        center = { x: clamp(center.x + x, -8192, 8192), y: clamp(center.y + y, -8192, 8192) };
+        draw();
+        saveView();
+      } else if (["+", "=", "-"].includes(event.key)) {
+        event.preventDefault();
+        changeZoom(event.key === "-" ? -1 : 1);
+      }
     });
+    function onEscape(event) {
+      if (event.key === "Escape" && !document.querySelector("dialog[open]")) closePlace(true);
+    }
+    document.addEventListener("keydown", onEscape);
     const observer = new ResizeObserver(draw);
     observer.observe(surface);
-    cleanupView = () => observer.disconnect();
-    draw();
-    if (initialPlace) showPlace(initialPlace);
+    const popupObserver = new ResizeObserver(() => {
+      if (!selectedPlace) return;
+      const origin = project(center.x, center.y);
+      positionPopup(surface.clientWidth / 2 - origin.x, surface.clientHeight / 2 - origin.y);
+    });
+    popupObserver.observe(popup);
+    cleanupView = () => {
+      stopFlight();
+      observer.disconnect();
+      popupObserver.disconnect();
+      document.removeEventListener("keydown", onEscape);
+    };
+    drawLocations();
+    if (initialPlace) selectPlace(initialPlace, false);
   }
 
   async function route() {

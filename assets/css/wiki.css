@@ -362,20 +362,40 @@ body:has(.search-dialog[open]) { overflow: hidden; }
 .map-surface { position: relative; overflow: hidden; background: #0c0d0f; touch-action: none; cursor: grab; }
 .map-surface:active { cursor: grabbing; }
 .map-plane { position: absolute; transform-origin: 0 0; }
+.map-tiles { position: absolute; inset: 0; transform-origin: 0 0; pointer-events: none; }
 .map-tile { position: absolute; width: 256px; height: 256px; pointer-events: none; user-select: none; }
 .map-zones { position: absolute; inset: 0; pointer-events: none; }
 .map-marker { position: absolute; width: 24px; height: 24px; padding: 2px; transform: translate(-50%,-50%); background: #262a32dd; border: 1px solid #656b7a; border-radius: 50%; }
 .map-marker:hover { z-index: 5; outline: 2px solid var(--accent); }
+.map-marker.is-selected { z-index: 6; outline: 2px solid var(--accent); }
 .map-marker img { width: 100%; height: 100%; }
 .map-controls { position: absolute; right: 12px; top: 12px; display: flex; flex-direction: column; gap: 5px; }
-.map-popup {
+.map-popup-anchor {
   position: absolute;
-  inset: auto 12px 12px;
   z-index: 6;
+  width: min(390px, calc(100% - 20px));
+  transform: translateY(-100%);
+  pointer-events: none;
+}
+.map-popup-anchor.is-below { transform: none; }
+.map-popup-anchor::after {
+  content: "";
+  position: absolute;
+  bottom: -5px;
+  left: var(--map-popup-arrow, 50%);
+  width: 10px;
+  height: 10px;
+  border: solid #464a54;
+  border-width: 0 1px 1px 0;
+  background: var(--panel);
+  transform: translateX(-50%) rotate(45deg);
+}
+.map-popup-anchor.is-below::after { top: -5px; bottom: auto; border-width: 1px 0 0 1px; }
+.map-popup {
   display: grid;
   gap: 12px;
-  max-width: 390px;
-  max-height: calc(100% - 24px);
+  max-height: var(--map-popup-max-height, none);
+  pointer-events: auto;
   overflow: auto;
   overscroll-behavior: contain;
   touch-action: pan-y;
