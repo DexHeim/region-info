@@ -78,7 +78,7 @@
 
   function loadSearchIndex() {
     if (!searchIndexPromise) {
-      searchIndexPromise = getJson("data/wiki/search.json?v=20261114-10").then((extra) =>
+      searchIndexPromise = getJson("data/wiki/search.json?v=20261126").then((extra) =>
         [...manifest.pages, ...extra.places, { path: "/tuning", title: "Калькулятор тюнинга", summary: "Приблизительный расчёт стоимости полного тюнинга, двигателя, трансмиссии, тормозов, подвески, турбо и внешних улучшений.", section: "vehicles", searchIcon: "calculator" }].map((page) => {
           page = { ...page, previewFacts: extra.facts?.[page.path] || [] };
           const title = searchText(page.title);
@@ -246,7 +246,8 @@
 
   function loadSection(section) {
     if (!sectionCache.has(section)) {
-      const request = getJson(`data/wiki/${section}.json?v=20261114-5`).catch((error) => {
+      const version = section === "map" ? "20261126" : "20261114-5";
+      const request = getJson(`data/wiki/${section}.json?v=${version}`).catch((error) => {
         sectionCache.delete(section);
         throw error;
       });
@@ -1412,7 +1413,8 @@
 
     function showPlace(place) {
       const actions = [...(place.actions || []), ...(place.articles || [])];
-      popup.innerHTML = `<button class="icon-button" aria-label="Закрыть место">${icon("x")}</button><h3>${escapeHtml(place.name)}</h3><p>${escapeHtml(place.kindLabel || place.note || "")}</p>${place.description ? `<p>${escapeHtml(place.description)}</p>` : ""}${(place.facts || []).map((value) => `<p>${escapeHtml(Array.isArray(value) ? value.join(" · ") : typeof value === "object" ? `${value.label} · ${value.value}` : value)}</p>`).join("")}<p>Координаты ${numbers.format(place.x)}, ${numbers.format(place.y)}</p>${actions.map((action) => `<a href="${localHref(action.href || action.url || "/map/")}">${escapeHtml(action.label || action.title || "Подробнее")} ↗</a>`).join(" ")}`;
+      const context = place.address ? [place.address, place.note].filter(Boolean).join(" · ") : place.kindLabel || place.note || "";
+      popup.innerHTML = `<button class="icon-button" aria-label="Закрыть место">${icon("x")}</button><h3>${escapeHtml(place.name)}</h3><p>${escapeHtml(context)}</p>${place.description ? `<p>${escapeHtml(place.description)}</p>` : ""}${(place.facts || []).map((value) => `<p>${escapeHtml(Array.isArray(value) ? value.join(" · ") : typeof value === "object" ? `${value.label} · ${value.value}` : value)}</p>`).join("")}<p>Координаты ${numbers.format(place.x)}, ${numbers.format(place.y)}</p>${actions.map((action) => `<a href="${localHref(action.href || action.url || "/map/")}">${escapeHtml(action.label || action.title || "Подробнее")} ↗</a>`).join(" ")}`;
       popup.hidden = false;
       popup.querySelector("button").addEventListener("click", () => { popup.hidden = true; });
     }
@@ -1433,11 +1435,13 @@
       for (let x = minX; x <= maxX; x += 1) {
         for (let y = minY; y <= maxY; y += 1) tiles.push(`<img class="map-tile" src="https://cdn.region.game/map/dark/${zoom}/${x}/${y}.png" alt="" draggable="false" style="left:${x * 256}px;top:${y * 256}px">`);
       }
-      const visible = data.places.filter((place) => selectedCategories.has(place.cat) && query.split(/\s+/).filter(Boolean).every((term) => searchText(`${place.name} ${place.kindLabel} ${place.note} ${place.description || ""}`).includes(term)));
+      const terms = query.split(/\s+/).filter(Boolean);
+      const visible = data.places.filter((place) => selectedCategories.has(place.cat) && terms.every((term) => searchText(`${place.name} ${place.kindLabel} ${place.note} ${place.address || ""} ${place.description || ""}`).includes(term)));
       const markers = visible.map((place) => {
         const point = project(place.x, place.y);
         if (point.x + offsetX < -30 || point.x + offsetX > surface.clientWidth + 30 || point.y + offsetY < -30 || point.y + offsetY > surface.clientHeight + 30) return "";
-        return `<button class="map-marker" data-place="${escapeHtml(place.id)}" aria-label="${escapeHtml(place.name)}" title="${escapeHtml(place.name)}" style="left:${point.x}px;top:${point.y}px"><img src="${sourceOrigin}${escapeHtml(place.icon)}" alt=""></button>`;
+        const label = escapeHtml(place.address ? `${place.name} · ${place.address}` : place.name);
+        return `<button class="map-marker" data-place="${escapeHtml(place.id)}" aria-label="${label}" title="${label}" style="left:${point.x}px;top:${point.y}px"><img src="${sourceOrigin}${escapeHtml(place.icon)}" alt=""></button>`;
       }).join("");
       const zones = data.zones.filter((zone) => selectedZones.has(zone.kind)).map((zone) => {
         const color = data.zoneKinds.find((kind) => kind.id === zone.kind)?.color || "#4f9f79";
@@ -1453,7 +1457,7 @@
       }).join("");
       plane.innerHTML = tiles.join("") + `<svg class="map-zones" width="${size}" height="${size}" aria-hidden="true">${zones}</svg>` + markers;
       plane.querySelectorAll("[data-place]").forEach((button) => button.addEventListener("click", () => showPlace(data.places.find((place) => place.id === button.dataset.place))));
-      main.querySelector("#mapLocations").innerHTML = `<span class="muted">Найдено ${visible.length} мест</span>` + (query ? visible.slice(0, 30).map((place) => `<button data-location="${escapeHtml(place.id)}">${escapeHtml(place.name)} · ${escapeHtml(place.note || place.kindLabel)}</button>`).join("") : "");
+      main.querySelector("#mapLocations").innerHTML = `<span class="muted">Найдено ${visible.length} мест</span>` + (query ? visible.slice(0, 30).map((place) => `<button data-location="${escapeHtml(place.id)}">${escapeHtml(place.name)} · ${escapeHtml(place.address || place.note || place.kindLabel)}</button>`).join("") : "");
       main.querySelectorAll("[data-location]").forEach((button) => button.addEventListener("click", () => {
         const place = data.places.find((item) => item.id === button.dataset.location);
         center = { x: place.x, y: place.y };

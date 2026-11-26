@@ -343,6 +343,38 @@ def dump(path, data):
     os.replace(temporary, path)
 
 
+def apply_atm_addresses(map_data):
+    path = ROOT / "data" / "wiki" / "atm-address-overrides.json"
+    overrides = json.loads(path.read_text(encoding="utf-8"))
+    addresses = overrides["addresses"]
+    atms = [place for place in map_data["places"] if place["cat"] == "atms"]
+    for place in atms:
+        if place["id"] in addresses:
+            place["address"] = addresses[place["id"]]
+
+    kind = next(item for item in map_data["kinds"] if item["cat"] == "atms")
+    for extra in overrides["additional"]:
+        # Positions extracted from GPS screenshots are approximate.
+        existing = next((
+            place for place in atms
+            if place["id"] == extra["id"]
+            or (place["x"] - extra["x"]) ** 2 + (place["y"] - extra["y"]) ** 2 <= 100
+        ), None)
+        if existing is not None:
+            if not existing.get("address"):
+                existing["address"] = extra["address"]
+            continue
+        place = {
+            "name": kind["label"], "cat": kind["cat"], "kind": kind["id"], "kindLabel": kind["label"],
+            "note": None, "icon": kind["icon"], "color": kind["color"],
+            "facts": [], "tags": [], "actions": [], "articles": [], "off": kind["off"], "z": 2,
+            **extra,
+        }
+        map_data["places"].append(place)
+        atms.append(place)
+    kind["count"] = len(atms)
+
+
 def search_data(documents, places):
     texts = {}
     variants = {}
@@ -379,7 +411,7 @@ def search_data(documents, places):
         "places": [{
             "path": f'/map/?p={urllib.parse.quote(place["id"])}',
             "title": place["name"], "section": "map",
-            "summary": " · ".join(filter(None, [place.get("description"), place.get("note")])),
+            "summary": " · ".join(filter(None, [place.get("address"), place.get("description"), place.get("note")])),
             "image": place.get("image") or "", "icon": urllib.parse.urljoin(ORIGIN, place.get("icon") or ""),
             "kindLabel": place.get("kindLabel") or "", "facts": place.get("facts") or [],
             "keywords": " ".join(tag["label"] for tag in place.get("tags", [])),
@@ -522,6 +554,8 @@ def main():
     if failed:
         raise RuntimeError(f"{len(failed)} pages failed. The existing data has been preserved. Retry the import to complete it.")
     output = ROOT / "data" / "wiki"
+    map_data = catalog_data["map"][0]["data"]
+    apply_atm_addresses(map_data)
     page_index = []
     for key, section in sections.items():
         section["documents"] = dict(sorted(section["documents"].items()))
@@ -555,7 +589,7 @@ def main():
     }
     dump(output / "search.json", search_data(
         [document for section in sections.values() for document in section["documents"].values()],
-        catalog_data["map"][0]["data"]["places"],
+        map_data["places"],
     ))
     dump(output / "index.json", index)
     synchronize_legacy_cars(catalog_data["vehicles"][0]["data"]["vehicles"])
