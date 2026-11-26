@@ -1413,8 +1413,28 @@
 
     function showPlace(place) {
       const actions = [...(place.actions || []), ...(place.articles || [])];
-      const context = place.address ? [place.address, place.note].filter(Boolean).join(" · ") : place.kindLabel || place.note || "";
-      popup.innerHTML = `<button class="icon-button" aria-label="Закрыть место">${icon("x")}</button><h3>${escapeHtml(place.name)}</h3><p>${escapeHtml(context)}</p>${place.description ? `<p>${escapeHtml(place.description)}</p>` : ""}${(place.facts || []).map((value) => `<p>${escapeHtml(Array.isArray(value) ? value.join(" · ") : typeof value === "object" ? `${value.label} · ${value.value}` : value)}</p>`).join("")}<p>Координаты ${numbers.format(place.x)}, ${numbers.format(place.y)}</p>${actions.map((action) => `<a href="${localHref(action.href || action.url || "/map/")}">${escapeHtml(action.label || action.title || "Подробнее")} ↗</a>`).join(" ")}`;
+      const placeLocation = [place.address, place.note].filter(Boolean).join(" · ");
+      const placeType = place.kindLabel && place.kindLabel !== place.name ? place.kindLabel : "";
+      const facts = (place.facts || []).map((fact) => {
+        const [label, value] = Array.isArray(fact) ? [fact[0], fact.slice(1).join(" · ")]
+          : fact && typeof fact === "object" ? [fact.label, fact.value] : [fact, ""];
+        return `<div><dt>${escapeHtml(label)}</dt><dd>${escapeHtml(value)}</dd></div>`;
+      }).join("");
+      const links = actions.map((action) => `<a href="${localHref(action.href || action.url || "/map/")}"><span>${escapeHtml(action.label || action.title || "Подробнее")}</span>${icon("arrow-up-right")}</a>`).join("");
+      popup.innerHTML = `
+        <div class="map-popup-header">
+          ${place.icon ? `<span class="map-popup-symbol"><img src="${sourceOrigin}${escapeHtml(place.icon)}" alt=""></span>` : ""}
+          <div class="map-popup-heading">
+            ${placeType ? `<p class="map-popup-type">${escapeHtml(placeType)}</p>` : ""}
+            <h3>${escapeHtml(place.name)}</h3>
+          </div>
+          <button class="icon-button" aria-label="Закрыть место">${icon("x")}</button>
+        </div>
+        ${placeLocation ? `<p class="map-popup-location">${icon("map")}<span>${escapeHtml(placeLocation)}</span></p>` : ""}
+        ${place.description ? `<p class="map-popup-description">${escapeHtml(place.description)}</p>` : ""}
+        ${facts ? `<dl class="map-popup-facts">${facts}</dl>` : ""}
+        ${links ? `<div class="map-popup-links">${links}</div>` : ""}
+        <p class="map-popup-coordinates">Координаты ${numbers.format(place.x)}, ${numbers.format(place.y)}</p>`;
       popup.hidden = false;
       popup.querySelector("button").addEventListener("click", () => { popup.hidden = true; });
     }
@@ -1440,7 +1460,7 @@
       const markers = visible.map((place) => {
         const point = project(place.x, place.y);
         if (point.x + offsetX < -30 || point.x + offsetX > surface.clientWidth + 30 || point.y + offsetY < -30 || point.y + offsetY > surface.clientHeight + 30) return "";
-        const label = escapeHtml(place.address ? `${place.name} · ${place.address}` : place.name);
+        const label = escapeHtml([place.name, place.address || place.note].filter(Boolean).join(" · "));
         return `<button class="map-marker" data-place="${escapeHtml(place.id)}" aria-label="${label}" title="${label}" style="left:${point.x}px;top:${point.y}px"><img src="${sourceOrigin}${escapeHtml(place.icon)}" alt=""></button>`;
       }).join("");
       const zones = data.zones.filter((zone) => selectedZones.has(zone.kind)).map((zone) => {
@@ -1495,7 +1515,11 @@
     });
     surface.addEventListener("pointerup", () => { drag = null; });
     surface.addEventListener("pointercancel", () => { drag = null; });
-    surface.addEventListener("wheel", (event) => { event.preventDefault(); changeZoom(event.deltaY < 0 ? 1 : -1); }, { passive: false });
+    surface.addEventListener("wheel", (event) => {
+      if (event.target.closest(".map-popup")) return;
+      event.preventDefault();
+      changeZoom(event.deltaY < 0 ? 1 : -1);
+    }, { passive: false });
     surface.addEventListener("keydown", (event) => {
       const step = 16384 / (256 * 2 ** zoom) * 80;
       const shifts = { ArrowLeft: [-step, 0], ArrowRight: [step, 0], ArrowUp: [0, step], ArrowDown: [0, -step] };
